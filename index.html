@@ -1,0 +1,203 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import { useEffect, useRef, useState } from "react";
+import { getUsed, recordScan, remainingScans, SCAN_LIMIT } from "@/lib/scan-quota";
+import { scanChart, type Signal } from "@/lib/scan.functions";
+
+export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "Motus Index — AI Chart Scanner for US30, NAS100 & GER40" },
+      { name: "description", content: "Upload a chart screenshot and get an AI trade signal with precise entry, stop loss and take profit for Dow Jones, Nasdaq 100 and German 40." },
+      { property: "og:title", content: "Motus Index — AI Index Chart Scanner" },
+      { property: "og:description", content: "AI signals with precise SL and TP for US30, NAS100 and GER40." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
+  component: Index,
+});
+
+const INDICES = [
+  { id: "US30", name: "Dow Jones", tag: "US30" },
+  { id: "NAS100", name: "Nasdaq 100", tag: "NAS100" },
+  { id: "GER40", name: "German 40", tag: "GER40" },
+] as const;
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      const max = 1800;
+      const s = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = img.width * s;
+      c.height = img.height * s;
+      c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+      res(c.toDataURL("image/jpeg", 0.9));
+    };
+    img.onerror = rej;
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+function Index() {
+  const scan = useServerFn(scanChart);
+  const [index, setIndex] = useState<(typeof INDICES)[number]["id"]>("NAS100");
+  const [image, setImage] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [signal, setSignal] = useState<Signal | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [used, setUsed] = useState(0);
+  useEffect(() => setUsed(getUsed()), []);
+  const left = remainingScans(used);
+
+  async function onFile(f?: File) {
+    if (!f || !f.type.startsWith("image/")) return;
+    setSignal(null);
+    setError(null);
+    setImage(await fileToDataUrl(f));
+  }
+
+  async function run() {
+    if (!image || left <= 0) return;
+    setLoading(true);
+    setError(null);
+    setSignal(null);
+    try {
+      setSignal(await scan({ data: { image, index } }));
+      setUsed(recordScan());
+    } catch (e: any) {
+      setError(e?.message ?? "Scan failed");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <main className="min-h-screen bg-hero px-5 py-10 md:py-16" onPaste={(e) => onFile(e.clipboardData.files[0])}>
+      <div className="mx-auto max-w-5xl">
+        <header className="mb-10 text-center">
+          <p className="font-mono text-xs uppercase tracking-[0.35em] text-primary-glow">AI Chart Scanner</p>
+          <h1 className="mt-3 font-display text-5xl text-foreground md:text-7xl">
+            Motus <span className="text-gradient italic">Index</span>
+          </h1>
+          <p className="mx-auto mt-4 max-w-md text-muted-foreground">
+            Drop a chart screenshot. Receive a precise signal with entry, stop loss and take profit.
+          </p>
+        </header>
+
+        <div className="grid gap-6 md:grid-cols-2">
+          <section className="glass rounded-2xl p-5">
+            <div className="mb-4 grid grid-cols-3 gap-2">
+              {INDICES.map((i) => (
+                <button
+                  key={i.id}
+                  onClick={() => setIndex(i.id)}
+                  className={`rounded-xl border px-2 py-3 text-center transition ${index === i.id ? "border-primary bg-primary/15 shadow-glow" : "border-border hover:border-primary/50"}`}
+                >
+                  <div className="font-mono text-sm font-semibold text-foreground">{i.tag}</div>
+                  <div className="text-[11px] text-muted-foreground">{i.name}</div>
+                </button>
+              ))}
+            </div>
+
+            <div
+              onClick={() => inputRef.current?.click()}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => { e.preventDefault(); onFile(e.dataTransfer.files[0]); }}
+              className="relative flex aspect-[4/3] cursor-pointer items-center justify-center overflow-hidden rounded-xl border border-dashed border-primary/40 bg-background/40 transition hover:border-primary"
+            >
+              {image ? (
+                <img src={image} alt="Chart" className="h-full w-full object-contain" />
+              ) : (
+                <div className="p-6 text-center">
+                  <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-primary/15 text-2xl text-primary-glow">↑</div>
+                  <p className="text-sm text-foreground">Upload, drop or paste a screenshot</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Make sure the price axis is visible</p>
+                </div>
+              )}
+              {loading && <div className="scan-line" />}
+              <input ref={inputRef} type="file" accept="image/*" hidden onChange={(e) => onFile(e.target.files?.[0])} />
+            </div>
+
+            <button
+              onClick={run}
+              disabled={!image || loading || left <= 0}
+              className="mt-4 w-full rounded-xl bg-gradient-primary py-3.5 font-semibold text-primary-foreground shadow-glow transition hover:opacity-90 disabled:opacity-40"
+            >
+              {left <= 0 ? "All free scans used" : loading ? "Scanning chart…" : "Scan chart"}
+            </button>
+            <p className="mt-3 text-center font-mono text-xs text-muted-foreground">
+              <span className="text-primary-glow">{left}</span> / {SCAN_LIMIT} free scans left · no sign-up
+            </p>
+          </section>
+
+          <section className="glass rounded-2xl p-5">
+            {error && <p className="rounded-lg bg-destructive/15 p-3 text-sm text-destructive">{error}</p>}
+            {!signal && !error && (
+              <div className="flex h-full min-h-64 items-center justify-center text-center text-sm text-muted-foreground">
+                {loading ? "Reading structure, levels and momentum…" : "Your signal will appear here."}
+              </div>
+            )}
+            {signal && <SignalCard s={signal} />}
+          </section>
+        </div>
+
+        <p className="mt-10 text-center text-xs text-muted-foreground">
+          AI-generated analysis for educational purposes only. Not financial advice. Always manage your risk.
+        </p>
+      </div>
+    </main>
+  );
+}
+
+function SignalCard({ s }: { s: Signal }) {
+  const tone = s.direction === "BUY" ? "text-bull bg-bull/15" : s.direction === "SELL" ? "text-bear bg-bear/15" : "text-muted-foreground bg-muted";
+  const fmt = (n: number | null) => (n == null ? "—" : n.toLocaleString(undefined, { maximumFractionDigits: 2 }));
+  return (
+    <div className="space-y-5">
+      <div className="flex items-start justify-between">
+        <div>
+          <p className="font-mono text-xs text-muted-foreground">{s.instrument} · {s.timeframe}</p>
+          <span className={`mt-2 inline-block rounded-lg px-4 py-1.5 font-mono text-2xl font-bold ${tone}`}>{s.direction}</span>
+        </div>
+        <div className="text-right">
+          <p className="text-xs text-muted-foreground">Confidence</p>
+          <p className="font-display text-3xl text-primary-glow">{s.confidence}%</p>
+        </div>
+      </div>
+      {s.error && <p className="text-sm text-muted-foreground">{s.error}</p>}
+      <div className="grid grid-cols-2 gap-2">
+        <Level label="Entry" v={fmt(s.entry)} />
+        <Level label="Stop Loss" v={fmt(s.stopLoss)} cls="text-bear" />
+        <Level label="Take Profit 1" v={fmt(s.takeProfit1)} cls="text-bull" />
+        <Level label="Take Profit 2" v={fmt(s.takeProfit2)} cls="text-bull" />
+      </div>
+      <div className="flex justify-between border-y border-border py-3 text-sm">
+        <span className="text-muted-foreground">Risk : Reward</span>
+        <span className="font-mono text-foreground">{s.riskReward}</span>
+      </div>
+      <div className="text-sm">
+        <p className="text-muted-foreground">Trend</p>
+        <p className="text-foreground">{s.trend}</p>
+      </div>
+      {s.keyLevels?.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {s.keyLevels.map((k) => <span key={k} className="rounded-md bg-secondary px-2 py-1 font-mono text-xs text-secondary-foreground">{k}</span>)}
+        </div>
+      )}
+      <p className="text-sm leading-relaxed text-muted-foreground">{s.reasoning}</p>
+    </div>
+  );
+}
+
+function Level({ label, v, cls = "text-foreground" }: { label: string; v: string; cls?: string }) {
+  return (
+    <div className="rounded-xl border border-border bg-background/40 p-3">
+      <p className="text-[11px] uppercase tracking-wider text-muted-foreground">{label}</p>
+      <p className={`mt-1 font-mono text-lg font-semibold ${cls}`}>{v}</p>
+    </div>
+  );
+}
